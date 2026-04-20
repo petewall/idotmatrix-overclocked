@@ -3,8 +3,10 @@ module github.com/pracucci/idotmatrix-overclocked
 go 1.24.0
 
 require (
+	github.com/go-kit/log v0.2.1
 	github.com/spf13/cobra v1.8.0
 	github.com/stretchr/testify v1.11.1
+	golang.org/x/image v0.25.0
 	golang.org/x/term v0.40.0
 	tinygo.org/x/bluetooth v0.8.0
 )
@@ -12,7 +14,6 @@ require (
 require (
 	github.com/davecgh/go-spew v1.1.1 // indirect
 	github.com/fatih/structs v1.1.0 // indirect
-	github.com/go-kit/log v0.2.1 // indirect
 	github.com/go-logfmt/logfmt v0.5.1 // indirect
 	github.com/go-ole/go-ole v1.2.6 // indirect
 	github.com/godbus/dbus/v5 v5.1.0 // indirect

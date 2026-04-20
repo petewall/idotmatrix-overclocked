@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"image"
 	"image/color/palette"
-	"image/draw"
 	"image/gif"
 	"os"
 	"time"
@@ -15,6 +14,7 @@ import (
 	"github.com/pracucci/idotmatrix-overclocked/pkg/logging"
 	"github.com/pracucci/idotmatrix-overclocked/pkg/protocol"
 	"github.com/spf13/cobra"
+	xdraw "golang.org/x/image/draw"
 )
 
 const (
@@ -26,6 +26,7 @@ const (
 
 var showgifTargetAddr string
 var showgifGifFile string
+var showgifFit string
 var showgifVerbose bool
 
 var ShowgifCmd = &cobra.Command{
@@ -42,14 +43,20 @@ var ShowgifCmd = &cobra.Command{
 func init() {
 	ShowgifCmd.Flags().StringVar(&showgifTargetAddr, "target", "", "Target iDot display MAC address (auto-discovers if not specified)")
 
-	ShowgifCmd.Flags().StringVar(&showgifGifFile, "gif-file", "", "Path to a 64x64 animated GIF file")
+	ShowgifCmd.Flags().StringVar(&showgifGifFile, "gif-file", "", "Path to an animated GIF file (any size; will be resized to 64x64)")
 	ShowgifCmd.MarkFlagRequired("gif-file")
+
+	ShowgifCmd.Flags().StringVar(&showgifFit, "fit", fitResize, "Resize mode: resize (stretch), contain (letterbox), crop (center-crop)")
 
 	ShowgifCmd.Flags().BoolVar(&showgifVerbose, "verbose", false, "Enable verbose debug logging")
 }
 
 // loadAndReencodeGIF loads a GIF, re-composites frames, and re-encodes it for the device.
 func loadAndReencodeGIF(filePath string) ([]byte, error) {
+	if err := validateFitMode(showgifFit); err != nil {
+		return nil, err
+	}
+
 	file, err := os.Open(filePath)
 	if err != nil {
 		return nil, err
@@ -61,9 +68,11 @@ func loadAndReencodeGIF(filePath string) ([]byte, error) {
 		return nil, fmt.Errorf("failed to decode GIF: %w", err)
 	}
 
-	// Validate dimensions
-	if g.Config.Width != showgifDisplaySize || g.Config.Height != showgifDisplaySize {
-		return nil, fmt.Errorf("GIF is %dx%d, expected %dx%d", g.Config.Width, g.Config.Height, showgifDisplaySize, showgifDisplaySize)
+	srcW, srcH := g.Config.Width, g.Config.Height
+	needsResize := srcW != showgifDisplaySize || srcH != showgifDisplaySize
+	srcRect, dstRect := fitRects(srcW, srcH, showgifDisplaySize, showgifFit)
+	if needsResize {
+		fmt.Printf("Resizing GIF from %dx%d to %dx%d (fit=%s)\n", srcW, srcH, showgifDisplaySize, showgifDisplaySize, showgifFit)
 	}
 
 	numFrames := len(g.Image)
@@ -91,25 +100,31 @@ func loadAndReencodeGIF(filePath string) ([]byte, error) {
 		fmt.Printf("Warning: GIF duration %dms exceeds %dms limit\n", totalDurationMs, showgifMaxDurationMs)
 	}
 
-	// Re-composite and re-encode frames
-	canvas := image.NewRGBA(image.Rect(0, 0, showgifDisplaySize, showgifDisplaySize))
+	// Re-composite frames at the source size, then scale each composited
+	// frame into the display-sized paletted frame using the requested fit mode.
+	srcCanvas := image.NewRGBA(image.Rect(0, 0, srcW, srcH))
+	fullDst := image.Rect(0, 0, showgifDisplaySize, showgifDisplaySize)
 	newFrames := make([]*image.Paletted, numFrames)
 
 	for i := 0; i < numFrames; i++ {
 		frame := g.Image[i]
 		bounds := frame.Bounds()
 
-		// Composite frame onto canvas
-		draw.Draw(canvas, bounds, frame, bounds.Min, draw.Over)
+		// Composite frame onto source-sized canvas
+		xdraw.Draw(srcCanvas, bounds, frame, bounds.Min, xdraw.Over)
 
-		// Create new paletted frame from canvas
-		palettedFrame := image.NewPaletted(image.Rect(0, 0, showgifDisplaySize, showgifDisplaySize), palette.Plan9)
-		draw.Draw(palettedFrame, palettedFrame.Bounds(), canvas, image.Point{}, draw.Src)
+		// Create destination frame; black background fills any letterbox area.
+		palettedFrame := image.NewPaletted(fullDst, palette.Plan9)
+		if needsResize {
+			fitScaler.Scale(palettedFrame, dstRect, srcCanvas, srcRect, xdraw.Src, nil)
+		} else {
+			xdraw.Draw(palettedFrame, fullDst, srcCanvas, image.Point{}, xdraw.Src)
+		}
 		newFrames[i] = palettedFrame
 
 		// Handle disposal (disposal=2 means restore to background)
 		if i < len(g.Disposal) && g.Disposal[i] == gif.DisposalBackground {
-			draw.Draw(canvas, bounds, image.Black, image.Point{}, draw.Src)
+			xdraw.Draw(srcCanvas, bounds, image.Black, image.Point{}, xdraw.Src)
 		}
 	}
 
